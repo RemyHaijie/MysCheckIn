@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>米游社扫码登录</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #0A0A12; color: #E8E8F0;
+    font-family: "Microsoft YaHei", system-ui, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  #wrap {
+    height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; padding: 20px;
+  }
+  #title { font-size: 15px; font-weight: 500; color: #9381FF; letter-spacing: 1px; }
+  #qrBox {
+    background: #fff; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    width: 240px; height: 240px;
+    flex: 0 0 auto;
+  }
+  #qrBox svg { display: block; }
+  #status {
+    font-size: 13px; color: #E8E8F0; text-align: center;
+    line-height: 1.6; max-width: 420px; word-break: break-word;
+  }
+  #tip { font-size: 12px; color: #7B7B92; text-align: center; line-height: 1.6; max-width: 420px; }
+  .ok { color: #13DDC8; }
+  .warn { color: #FFB84D; }
+  .err { color: #FF6B6B; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="title">米游社 · 扫码登录</div>
+  <div id="qrBox"><span style="color:#aaa;font-size:12px">等待二维码…</span></div>
+  <div id="status">正在向米游社请求二维码</div>
+  <div id="tip">打开米游社 App，右上角「扫一扫」扫描上方二维码并确认登录</div>
+</div>
+<script src="lib/qrcode.js"></script>
+<script>
+(function () {
+  var qrBox = document.getElementById('qrBox');
+  var statusEl = document.getElementById('status');
+  var tipEl = document.getElementById('tip');
+
+  function setStatus(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = cls || '';
+  }
+
+  function renderQR(text) {
+    try {
+      var qr = qrcode(0, 'M');
+      qr.addData(text);
+      qr.make();
+      // margin 传 4 个模块（cellSize 的 4 倍）作为规范静默区，
+      // 不能依赖 CSS padding —— 规范要求静默区 >= 4 模块。
+      var cell = 4;
+      qrBox.innerHTML = qr.createSvgTag({ cellSize: cell, margin: cell * 4, scalable: true });
+      var svg = qrBox.querySelector('svg');
+      if (svg) { svg.removeAttribute('width'); svg.removeAttribute('height'); svg.style.width = '100%'; svg.style.height = '100%'; }
+    } catch (e) {
+      qrBox.innerHTML = '<span style="color:#c00;font-size:12px">二维码渲染失败</span>';
+      setStatus('二维码渲染失败：' + (e && e.message ? e.message : e), 'err');
+    }
+  }
+
+  var QR_URL = null;
+
+  function handle(msg) {
+    if (!msg || !msg.url) return;
+    if (msg.url === '/qr' && msg.data && msg.data.url) {
+      QR_URL = msg.data.url;
+      renderQR(QR_URL);
+      setStatus('请用米游社 App 扫描二维码', '');
+      tipEl.textContent = '打开米游社 App，右上角「扫一扫」扫描上方二维码并确认登录';
+    } else if (msg.url === '/status' && msg.data) {
+      var t = msg.data.text || '';
+      var level = msg.data.level || '';
+      setStatus(t, level);
+      if (msg.data.tip) tipEl.textContent = msg.data.tip;
+    } else if (msg.url === '/close') {
+      setStatus('窗口即将关闭', 'ok');
+    }
+  }
+
+  if (window.htmlMask) {
+    window.htmlMask.onMessage = handle;
+  } else {
+    document.addEventListener('DOMContentLoaded', function () {
+      if (window.htmlMask) window.htmlMask.onMessage = handle;
+    });
+  }
+})();
+</script>
+</body>
+</html>

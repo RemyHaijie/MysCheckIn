@@ -1,0 +1,42 @@
+[
+  {
+    "name": "enabledGames",
+    "type": "multi-checkbox",
+    "default": ["原神"],
+    "label": "要签到的游戏（账号下有的游戏才会真正执行；需要星铁/绝区零请在这里一并勾上）",
+    "options": ["原神", "星穹铁道", "绝区零"]
+  },
+  {
+    "name": "manualCookie",
+    "type": "input-text",
+    "default": "",
+    "label": "【兜底】手动粘贴完整 Cookie（必须含 cookie_token 或 ltoken）。留空即可，日常请双击脚本目录里的「账号管理.bat」在浏览器页面里添加账号。可填多份，用换行分隔。获取方法：浏览器登录 https://user.mihoyo.com 后按 F12 → Application → Cookies，复制 cookie_token_v2 / ltoken_v2 及 ltuid_v2 整行"
+  },
+  {
+    "name": "action",
+    "type": "select",
+    "default": "自动",
+    "label": "运行模式",
+    "options": ["自动", "仅扫码登录新账号", "仅签到", "查看账号列表"]
+  },
+  {
+    "name": "notify",
+    "type": "select",
+    "default": "是",
+    "label": "发送签到结果通知",
+    "options": ["是", "否"]
+  },
+  {
+    "name": "randomDelay",
+    "type": "select",
+    "default": "否",
+    "label": "签到前随机延迟 0~10 分钟（降低风控概率，适合定时任务）",
+    "options": ["否", "是"]
+  },
+  {
+    "name": "actIdOverride",
+    "type": "input-text",
+    "default": "",
+    "label": "【进阶】自定义 act_id 覆盖，格式 原神=e202311201442471;星穹铁道=e202304121516551;绝区零=e202406242138391。活动换季失效时在这里改"
+  }
+]

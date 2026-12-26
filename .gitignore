@@ -1,0 +1,26 @@
+# ============================================================
+# 运行时生成的用户数据 —— 绝对不要提交
+# local/accounts.json   含明文登录凭据（cookie / stoken）
+# local/last_run.txt    最近一次签到结果
+# ============================================================
+local/*
+!local/.gitkeep
+
+# 账号库备份
+accounts.bak.json
+*.bak.json
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*~
+
+# 日志与临时文件
+*.log
+*.tmp
+_tmp/
+node_modules/

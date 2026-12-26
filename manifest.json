@@ -1,0 +1,34 @@
+{
+  "manifest_version": 1,
+  "name": "米游社签到",
+  "version": "1.4.2",
+  "bgi_version": "0.60.0",
+  "description": "米游社游戏签到（原神/星铁/绝区零）。账号与验证信息用脚本目录里的「账号管理.bat」手动打开浏览器页面添加（扫码或粘贴 Cookie）；日常运行时只读当前游戏 UID，匹配到账号就自动签到，没有对应账号则提示去配置。不依赖 BetterGI 本体的任何改动。",
+  "tags": [
+    "米游社",
+    "签到",
+    "每日",
+    "原石",
+    "多账号"
+  ],
+  "authors": [
+    {
+      "name": "RemyHaijie",
+      "links": "https://github.com/RemyHaijie"
+    }
+  ],
+  "settings_ui": "settings.json",
+  "main": "main.js",
+  "saved_files": [
+    "local/accounts.json",
+    "local/accounts.bak.json",
+    "local/last_run.txt"
+  ],
+  "http_allowed_urls": [
+    "https://passport-api.mihoyo.com/*",
+    "https://passport-api.miyoushe.com/*",
+    "https://api-takumi.mihoyo.com/*",
+    "https://api-takumi.miyoushe.com/*",
+    "https://act-nap-api.mihoyo.com/*"
+  ]
+}
