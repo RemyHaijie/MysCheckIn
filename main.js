@@ -35,16 +35,50 @@ import {
 // 勾着它只会每次多出一条「该账号下没有此游戏的角色」的噪音。
 const DEFAULT_ENABLED_GAMES = ['原神'];
 
+/**
+ * 把 BGI 传进来的 multi-checkbox 值转成真正的 JS 字符串数组。
+ *
+ * 🔴🔴 必须用 Array.from / spread，**不能用 Array.prototype.slice.call**：
+ *     `settings` 是 .NET 的 ExpandoObject，multi-checkbox 的值是 .NET 的
+ *     `List<string>`，ClearScript 暴露给 JS 的是一个「有 Count 和索引器、
+ *     但没有 length 属性」的代理对象。`Array.prototype.slice.call` 靠读
+ *     `.length` 决定拷贝多少个 → 读到 undefined（当 0）→ **返回空数组**，
+ *     表现为「明明勾选了游戏却回答『没有启用任何游戏』」。
+ *     Array.from / [...] 走的是迭代器协议，能正确拿到全部元素。
+ */
+function toStrArray(v) {
+    if (v === undefined || v === null) return null;
+    let arr = [];
+    try {
+        arr = Array.from(v);
+    } catch (e) {
+        arr = [];
+    }
+    // 🔴 兜底：Array.from 遇到「没有迭代器也没有 length」的代理对象不会报错，
+    //    而是静默返回 []（Array.from 对 array-like 读 .length，读不到当 0）。
+    //    此时用 .Count（.NET 集合的真实数量）+ 索引器手动取一遍。
+    //    只有 Count 明显大于已取得的数量才走这条路，避免误判正常数组。
+    try {
+        const n = typeof v.Count === 'number' ? v.Count : -1;
+        if (n > arr.length) {
+            const manual = [];
+            for (let i = 0; i < n; i++) manual.push(String(v[i]));
+            if (manual.length > arr.length) arr = manual;
+        }
+    } catch (e2) {}
+    return arr.map(function (x) {
+        return String(x);
+    });
+}
+
 function readSettings() {
     const s = typeof settings !== 'undefined' ? settings : {};
+    const enabledGames = toStrArray(s.enabledGames);
     return {
         // 🔴 用 !== undefined 判断「用户从未打开过自定义配置」，不要用 .length：
         //    用户主动把三个游戏全取消勾选时 enabledGames 是 []（length 为 0），
         //    那是「一个都不签」的明确意图，不能悄悄回退到默认的原神。
-        enabledGames:
-            s.enabledGames !== undefined
-                ? Array.prototype.slice.call(s.enabledGames)
-                : DEFAULT_ENABLED_GAMES.slice(),
+        enabledGames: enabledGames !== null ? enabledGames : DEFAULT_ENABLED_GAMES.slice(),
         manualCookie: s.manualCookie != undefined ? String(s.manualCookie).trim() : '',
         action: s.action != undefined ? String(s.action) : '自动',
         notify: (s.notify != undefined ? String(s.notify) : '是') !== '否',
@@ -761,9 +795,12 @@ async function run() {
     // 7) 逐账号 × 逐游戏签到
     const games = cfg.enabledGames.filter((g) => GAMES[g]);
     if (!games.length) {
+        log.warn('设置里 enabledGames=' + JSON.stringify(cfg.enabledGames) +
+            '（原始值类型 ' + (typeof settings !== 'undefined' ? typeof settings.enabledGames : 'n/a') + '）');
         notify('米游社签到', '没有启用任何游戏，请在脚本设置里勾选。');
         return;
     }
+    log.info('本次要签到的游戏：' + games.join('、'));
 
     const results = [];
     for (const t of targets) {
