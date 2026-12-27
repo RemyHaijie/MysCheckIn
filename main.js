@@ -17,7 +17,7 @@
 //   5. 所有网络请求前置 JS HTTP 权限校验，manifest 里已声明 http_allowed_urls。
 // ============================================================================
 
-import { createClient, GAMES, makeDeviceId } from './lib/mys.js';
+import { createClient, GAMES, makeDeviceId, isTransientNetError, netErrorHint } from './lib/mys.js';
 import {
     loadStore,
     saveStore,
@@ -638,6 +638,11 @@ function explainError(raw) {
             '导致的，BGI 的 .NET 侧不接受带参数的 media type。请更新脚本到 v1.4.2 或更高版本。'
         );
     }
+    // 网络/代理类失败：和脚本参数无关，必须把「去哪儿关代理」说清楚，
+    // 否则「由于目标计算机积极拒绝」会让人以为脚本坏了。
+    if (isTransientNetError(msg) || msg.indexOf('网络请求失败') >= 0) {
+        return msg.indexOf('👉') >= 0 ? msg : msg + netErrorHint();
+    }
     return msg;
 }
 
@@ -803,7 +808,11 @@ async function run() {
     log.info('本次要签到的游戏：' + games.join('、'));
 
     const results = [];
+    // 网络层整体不通时，后面的账号/游戏必然也失败，继续跑只会
+    // 让每个游戏各重试 4 次、刷一屏同样的报错，还会拖长脚本耗时。
+    let netDown = false;
     for (const t of targets) {
+        if (netDown) break;
         const multi = targets.length > 1;
         if (multi) {
             log.info('--- 账号 ' + t.accountKey + (t.account.nickname ? '（' + t.account.nickname + '）' : '') + ' ---');
@@ -824,6 +833,13 @@ async function run() {
 
             if (r.result === 'signed') {
                 t.account.lastSignAt = Date.now();
+            }
+
+            // 连接层失败（拒绝/超时/DNS）跟账号和游戏都无关，整轮直接收工
+            if (r.result === 'error' && isTransientNetError(r.detail)) {
+                netDown = true;
+                log.error('网络不通，已中止本轮签到（剩余账号/游戏未尝试）');
+                break;
             }
 
             // 游戏之间随机停顿，避免特征化
@@ -849,8 +865,10 @@ async function run() {
     const permHint = results.some(
         (r) => r.result === 'error' && String(r.detail || '').indexOf('JS HTTP权限') >= 0
     );
+    // 网络层失败：脚本参数没问题，是本机连不上米游社（通常是残留的系统代理）
+    const netHint = results.some((r) => r.result === 'error' && isTransientNetError(r.detail));
 
-    const title = '米游社签到 ' + okCount + '/' + results.length + ' 成功';
+    const title = '米游社签到 ' + okCount + '/' + results.length + ' 成功' + (netDown ? '（网络不通，已中止）' : '');
     let body = lines.join('\n');
     if (needRelogin) body += '\n\n⚠️ 有账号凭据已失效，请双击脚本目录里的「账号管理.bat」重新添加该账号。';
     if (permHint) {
@@ -859,6 +877,7 @@ async function run() {
             '把「JS HTTP权限」改为「启用」→ 关闭后重跑。' +
             '\n（改动过 manifest.json 的 http_allowed_urls 会使授权自动失效，需重新启用一次。）';
     }
+    if (netHint) body += netErrorHint();
 
     if (cfg.notify) notify(title, body);
     else log.info(title + '\n' + body);
