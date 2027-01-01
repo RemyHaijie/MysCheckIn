@@ -329,7 +329,7 @@ function renderAccounts() {
       '<div class="empty">' +
       '<b>还没有记录任何账号</b><br>' +
       '点右上角「＋ 添加账号」用米游社扫码登录，或粘贴完整 Cookie。<br>' +
-      '添加后运行脚本时，脚本会读取当前游戏 UID 自动匹配账号签到。' +
+      '添加后运行脚本时，脚本会给账号库里所有已存账号逐个签到。' +
       '</div>';
     return;
   }
@@ -351,6 +351,7 @@ function renderAccounts() {
           '<div class="kv"><span class="k">mid</span><span class="v mono">' + esc(a.mid || '—') + '</span></div>' +
           '<div class="kv"><span class="k">最近登录</span><span class="v">' + esc(fmtTime(a.lastLoginAt)) + '</span></div>' +
           '<div class="kv"><span class="k">最近签到</span><span class="v">' + esc(fmtTime(a.lastSignAt)) + '</span></div>' +
+          '<div class="kv"><span class="k">凭据续期</span><span class="v">' + esc(fmtTime(a.lastRefreshAt)) + '</span></div>' +
         '</div>' +
         '<div class="acc-actions">' +
           '<button class="danger small" data-remove="' + esc(uid) + '">删除</button>' +

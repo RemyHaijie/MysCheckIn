@@ -141,7 +141,7 @@ function Normalize-Store($raw) {
             $acc = @{}
             foreach ($f in @($a.Keys)) { $acc[[string]$f] = $a[$f] }
             if (-not ($acc['gameUids'] -is [System.Collections.IList])) { $acc['gameUids'] = @() }
-            foreach ($numField in @('createdAt', 'lastLoginAt', 'lastSignAt')) {
+            foreach ($numField in @('createdAt', 'lastLoginAt', 'lastSignAt', 'lastRefreshAt')) {
                 if (-not ($acc[$numField] -is [System.ValueType])) { $acc[$numField] = 0 }
             }
             if (-not $acc['nickname']) { $acc['nickname'] = '' }

@@ -1,7 +1,8 @@
 // ============================================================================
 // 米游社签到 MysCheckIn
 //
-// 日常运行：genshin.uid() 读当前游戏 UID → 反查对应账号 → 自动签到
+// 日常运行：给账号库（local/accounts.json）里【所有已存账号】逐个签到
+//           （当前游戏 UID 只读出来打日志，不再作为筛选条件）
 // 账号管理：双击脚本目录里的「账号管理.bat」打开浏览器页面查看/添加账号
 //           （accounts.html + tools/accounts_server.ps1，本机 127.0.0.1 服务，不依赖 BGI 本体）
 //
@@ -13,8 +14,11 @@
 //      Web 通道的凭据只在 Set-Cookie 里（读不全），且 ticket 确认后立即失效，走不通。
 //   3. 凭据入库前必须校验：只有 cookie_token / ltoken 才是签到接口认的凭据。
 //      只有 stoken 的是「假凭据」，签到必报 -100。
-//   4. 用「米游社账号 uid」做主键，「游戏 UID」做反查索引 —— 一个账号多个区服。
+//   4. 用「米游社账号 uid」做主键；游戏 UID 仍记录在 gameUids 里（用于日志对照/诊断），
+//      但签到范围固定为「全部已存账号」，不按当前游戏 UID 过滤。
 //   5. 所有网络请求前置 JS HTTP 权限校验，manifest 里已声明 http_allowed_urls。
+//   6. cookie_token_v2 约 48h 过期：遇到 -100 时用账号库里的 stoken 自动续期并重试一次
+//      （lib/mys.js → refreshCookie，每账号每轮最多续期一次）。
 // ============================================================================
 
 import { createClient, GAMES, makeDeviceId, isTransientNetError, netErrorHint } from './lib/mys.js';
@@ -408,12 +412,62 @@ async function scanLogin(mys, store, deviceId) {
  * 返回 { game, uid, region, result, detail }
  *   result: 'signed' | 'already' | 'invalid' | 'skip' | 'error'
  */
-async function signGame(mys, account, game, targetGameUid) {
+async function signGame(mys, account, game, targetGameUid, session) {
     const g = GAMES[game];
     const deviceId = account.deviceId || makeDeviceId();
 
+    /**
+     * 凭据被拒（-100）时尝试用 stoken 自动续期，每账号每轮最多一次。
+     * 返回 true 表示拿到了新 cookie（account.cookie 已就地更新）。
+     */
+    async function renewIfPossible() {
+        if (!session || session.refreshed) return false;
+        session.refreshed = true;
+        if (!account.stoken || !account.mid || !account.uid) {
+            const miss = !account.stoken ? 'stoken' : (!account.mid ? 'mid' : 'uid');
+            session.refreshError = '缺少 ' + miss;
+            log.warn('  无法自动续期：账号库里缺少 ' + miss);
+            return false;
+        }
+        log.info('  凭据已失效，正在用 stoken 自动续期…');
+        let r;
+        try {
+            r = await mys.refreshCookie(deviceId, account.stoken, String(account.mid), String(account.uid));
+        } catch (e) {
+            session.refreshError = e && e.message ? e.message : String(e);
+            log.warn('  自动续期异常：' + session.refreshError);
+            return false;
+        }
+        if (!r || !r.ok) {
+            session.refreshError = (r && r.error) || '续期失败';
+            log.warn('  自动续期失败：' + session.refreshError);
+            return false;
+        }
+        account.cookie = r.cookie;
+        account.lastRefreshAt = Date.now();
+        session.refreshedOk = true;
+        log.info('  自动续期成功（cookie_token_v2 + ltoken_v2 已更新）');
+        return true;
+    }
+
+    /** 给「凭据失效」的 detail 补上续期结论，区分「已续期仍失效」与「续期失败」 */
+    function invalidDetail(base) {
+        if (session && session.refreshed) {
+            if (session.refreshedOk) {
+                return base + '（已用 stoken 自动续期，但仍被拒绝：stoken 可能已过期，需重新扫码）';
+            }
+            return base + '（自动续期失败：' + (session.refreshError || '未知原因') + '，需重新扫码）';
+        }
+        return base;
+    }
+
     // 1. 先验证 cookie 是否还有效，并拿到角色列表
-    const rolesRes = await mys.getRoles(deviceId, account.cookie, g.biz);
+    let rolesRes = await mys.getRoles(deviceId, account.cookie, g.biz);
+    if (!rolesRes.ok && rolesRes.retcode === -100) {
+        if (await renewIfPossible()) {
+            rolesRes = await mys.getRoles(deviceId, account.cookie, g.biz);
+        }
+    }
     if (!rolesRes.ok) {
         if (rolesRes.retcode === -100) {
             // 区分「凭据本身不完整」和「真的过期了」，否则用户只会反复重扫码却无效
@@ -423,9 +477,11 @@ async function signGame(mys, account, game, targetGameUid) {
                 detail = '账号库里的凭据不完整（缺 cookie_token / ltoken，只有 stoken）。' +
                     '请双击脚本目录里的「账号管理.bat」重新添加该账号';
             } else {
-                detail = 'Cookie 已失效（' + rolesRes.message + '），请双击脚本目录里的「账号管理.bat」重新添加该账号';
+                detail = invalidDetail(
+                    'Cookie 已失效（' + rolesRes.message + '），请双击脚本目录里的「账号管理.bat」重新添加该账号'
+                );
             }
-            return { game, uid: targetGameUid, result: 'invalid', detail };
+            return { game, uid: targetGameUid, result: 'invalid', detail, autoRefreshed: !!(session && session.refreshedOk) };
         }
         return { game, uid: targetGameUid, result: 'error', detail: rolesRes.message || ('retcode=' + rolesRes.retcode) };
     }
@@ -434,7 +490,8 @@ async function signGame(mys, account, game, targetGameUid) {
         return { game, uid: targetGameUid, result: 'skip', detail: '该账号下没有此游戏的角色' };
     }
 
-    // 2. 只签目标角色（genshin.uid() 读到的那个）；没指定就签全部
+    // 2. 默认签该账号下【全部角色】（main 调用时 targetGameUid 恒为空）；
+    //    只有显式传入 targetGameUid 时才按角色过滤（保留该能力供将来按单角色签到用）
     const targets = targetGameUid && targetGameUid !== '0'
         ? rolesRes.list.filter((r) => String(r.game_uid) === String(targetGameUid))
         : rolesRes.list;
@@ -461,6 +518,12 @@ async function signGame(mys, account, game, targetGameUid) {
         } catch (e) {
             // 查状态失败不致命，继续尝试签到
         }
+        // 换到新凭据后如果状态查询仍被拒，再续期一次没意义（每账号每轮只续一次）→ 直接判失效
+        if (info && info.retcode === -100 && await renewIfPossible()) {
+            try {
+                info = await mys.getSignInfo(deviceId, account.cookie, game, g.actId, region, uid);
+            } catch (e) {}
+        }
 
         if (info && info.retcode === 0 && info.data && info.data.is_sign) {
             results.push({
@@ -470,7 +533,7 @@ async function signGame(mys, account, game, targetGameUid) {
             continue;
         }
         if (info && info.retcode === -100) {
-            results.push({ uid, region, result: 'invalid', detail: 'Cookie 已失效' });
+            results.push({ uid, region, result: 'invalid', detail: invalidDetail('Cookie 已失效') });
             continue;
         }
         // first_bind=true 需要先在米游社手动签一次
@@ -483,7 +546,15 @@ async function signGame(mys, account, game, targetGameUid) {
         }
 
         // 4. 执行签到
-        const sr = await mys.doSign(deviceId, account.cookie, game, g.actId, region, uid);
+        let sr = await mys.doSign(deviceId, account.cookie, game, g.actId, region, uid);
+        if (sr.retcode === -100 && await renewIfPossible()) {
+            try {
+                sr = await mys.doSign(deviceId, account.cookie, game, g.actId, region, uid);
+            } catch (e) {
+                results.push({ uid, region, result: 'error', detail: e && e.message ? e.message : String(e) });
+                continue;
+            }
+        }
 
         if (sr.retcode === 0) {
             let award = '';
@@ -498,7 +569,7 @@ async function signGame(mys, account, game, targetGameUid) {
         } else if (sr.retcode === -5003) {
             results.push({ uid, region, result: 'already', detail: '今日已签到' });
         } else if (sr.retcode === -100) {
-            results.push({ uid, region, result: 'invalid', detail: 'Cookie 已失效，需重新扫码登录' });
+            results.push({ uid, region, result: 'invalid', detail: invalidDetail('Cookie 已失效，需重新扫码登录') });
         } else if (sr.retcode === 10001) {
             results.push({ uid, region, result: 'error', detail: 'act_id 可能已过期，请在设置里更新 actIdOverride' });
         } else {
@@ -517,6 +588,7 @@ async function signGame(mys, account, game, targetGameUid) {
         result: best.result,
         detail: results.map((r) => (results.length > 1 ? '[' + r.uid + '] ' : '') + r.detail).join('； '),
         all: results,
+        autoRefreshed: !!(session && session.refreshedOk),
     };
 }
 
@@ -727,7 +799,7 @@ async function run() {
         return;
     }
 
-    // 4) 读当前游戏 UID（读不到不算失败：「仅签到」支持离线批量签账号库里的账号）
+    // 4) 读当前游戏 UID（仅用于日志对照；读不到不影响批量签到）
     let currentGameUid = '';
     try {
         const u = await genshin.uid();
@@ -737,58 +809,38 @@ async function run() {
     }
 
     // 5) 决定「给谁签」
-    //   自动：按当前 UID 定位账号，定位不到只提示，不再自动弹二维码
-    //   仅签到：按当前 UID 定位；读不到 UID 就给库里所有账号签
-    // 每项形如 { accountKey, account, gameUid }，gameUid 为空表示该账号下所有角色都签
+    //    🔴 固定策略：给账号库里【所有已存账号】签到，不再按当前游戏 UID 只签一个账号。
+    //       理由：多账号用户的诉求是「一次运行把每个号都签了」；而原本按 UID 反查时，
+    //       游戏没开 / 读到的 UID 未关联 / 只匹配到一个账号，都会悄悄漏签其它账号。
+    //   当前游戏 UID 仍会读出来，仅用于日志对照（方便确认这次跑的是哪个号，不再作筛选条件）。
+    // 每项形如 { accountKey, account, gameUid }，gameUid 固定为空 = 该账号下所有角色都签
     const targets = [];
+    const allAccounts = listAccounts(store);
 
-    const hit = currentGameUid ? findByGameUid(store, currentGameUid) : null;
-    if (hit) {
+    if (currentGameUid) {
+        const hit = findByGameUid(store, currentGameUid);
         log.info(
-            '当前游戏 UID ' + currentGameUid + ' → 账号 ' + hit.accountKey +
-            (hit.account.nickname ? '（' + hit.account.nickname + '）' : '')
+            '当前游戏 UID ' + currentGameUid +
+            (hit
+                ? ' → 账号 ' + hit.accountKey + (hit.account.nickname ? '（' + hit.account.nickname + '）' : '')
+                : '（未关联账号，不影响批量签到）')
         );
-        targets.push({ accountKey: hit.accountKey, account: hit.account, gameUid: currentGameUid });
-    } else if (currentGameUid) {
-        log.warn('当前游戏 UID ' + currentGameUid + ' 没有匹配的账号（可能是新账号或凭据未关联）');
     } else {
-        log.info('未读到当前游戏 UID，将处理账号库里的全部账号');
+        log.info('未读到当前游戏 UID，直接给账号库里全部账号签到');
     }
 
-    // 🔴 自动模式不再自动弹二维码：当前 UID 没有对应账号验证信息时，明确提示去配置
-    if (!targets.length && cfg.action === '自动') {
-        const msg = currentGameUid
-            ? '当前游戏 UID ' + currentGameUid + ' 不存在账号验证信息。\n' +
-              '请双击脚本目录里的「账号管理.bat」添加该账号后重试。'
-            : '未读到当前游戏 UID，账号库里也没有可用账号。\n' +
-              '请双击脚本目录里的「账号管理.bat」添加账号后重试。';
+    if (!allAccounts.length) {
+        const msg = '账号库里还没有账号。\n请双击脚本目录里的「账号管理.bat」添加账号后重试。';
         log.error(msg);
         notify('米游社签到', msg);
         return;
     }
 
-    // 仅签到模式读不到 UID：把库里所有账号都签一遍
-    if (!targets.length && cfg.action === '仅签到') {
-        const all = listAccounts(store);
-        if (!all.length) {
-            notify('米游社签到', '账号库里还没有账号。请双击脚本目录里的「账号管理.bat」添加。');
-            return;
-        }
-        for (const a of all) targets.push({ accountKey: String(a.uid), account: a, gameUid: '' });
-        if (currentGameUid) {
-            log.warn('当前 UID ' + currentGameUid + ' 未关联账号，改为给账号库全部 ' + all.length + ' 个账号签到');
-        } else {
-            log.info('将为 ' + all.length + ' 个已存账号签到');
-        }
+    for (const a of allAccounts) {
+        targets.push({ accountKey: String(a.uid), account: a, gameUid: '' });
     }
-
-    if (!targets.length) {
-        const msg = currentGameUid
-            ? '当前游戏 UID ' + currentGameUid + ' 不存在账号验证信息。请双击脚本目录里的「账号管理.bat」添加。'
-            : '未读到当前游戏 UID，账号库里也没有账号。请双击脚本目录里的「账号管理.bat」添加。';
-        notify('米游社签到', msg);
-        return;
-    }
+    log.info('本次将给账号库里全部 ' + targets.length + ' 个账号签到' +
+        (targets.length > 1 ? '：' + targets.map((t) => t.accountKey).join('、') : ''));
 
     // 6) 随机延迟（降低风控）
     if (cfg.randomDelay) {
@@ -817,10 +869,13 @@ async function run() {
         if (multi) {
             log.info('--- 账号 ' + t.accountKey + (t.account.nickname ? '（' + t.account.nickname + '）' : '') + ' ---');
         }
+        // 🔴 续期会话是【账号级】的：同一账号下多个游戏共用一次续期，
+        //    否则第一个游戏续期成功、第二个游戏仍拿旧凭据再续一次（每账号每轮只应续一次）。
+        const session = { refreshed: false, refreshedOk: false, refreshError: '' };
         for (const g of games) {
             let r;
             try {
-                r = await signGame(mys, t.account, g, t.gameUid);
+                r = await signGame(mys, t.account, g, t.gameUid, session);
             } catch (e) {
                 r = {
                     game: g, uid: t.gameUid, result: 'error',
@@ -828,8 +883,14 @@ async function run() {
                 };
             }
             r.accountKey = t.accountKey;
+            r.autoRefreshed = !!(session && session.refreshedOk);
             results.push(r);
             log.info('  ' + g + ' → ' + r.result + '：' + r.detail);
+
+            if (r.autoRefreshed) {
+                // 续期拿到的新凭据立刻落盘，避免后续网络中断时丢在内存里
+                try { saveStore(file, store); } catch (e) {}
+            }
 
             if (r.result === 'signed') {
                 t.account.lastSignAt = Date.now();
@@ -853,13 +914,20 @@ async function run() {
     } catch (e) {}
 
     // 8) 汇总通知
+    const refreshedList = results.filter((r) => r.autoRefreshed);
+    const refreshedAccounts = [];
+    for (const r of refreshedList) {
+        if (refreshedAccounts.indexOf(r.accountKey) < 0) refreshedAccounts.push(r.accountKey);
+    }
     const icon = { signed: '✅', already: '☑️', skip: '⏭️', invalid: '🔑', error: '❌' };
     const multi = targets.length > 1;
     const lines = results.map(
-        (r) => icon[r.result] + (multi ? ' [' + r.accountKey + '] ' : ' ') + r.game + '：' + r.detail
+        (r) => icon[r.result] + (multi ? ' [' + r.accountKey + '] ' : ' ') + r.game + '：' + r.detail +
+            (r.autoRefreshed ? '（已自动续期）' : '')
     );
     const okCount = results.filter((r) => r.result === 'signed' || r.result === 'already').length;
     const needRelogin = results.some((r) => r.result === 'invalid');
+    const autoRefreshed = refreshedAccounts.length > 0;
     // 全部/部分失败且报的是权限类错误时，把「怎么修」直接写进通知，
     // 否则用户只能看到一句原始异常，不知道该去哪儿开开关。
     const permHint = results.some(
@@ -868,8 +936,13 @@ async function run() {
     // 网络层失败：脚本参数没问题，是本机连不上米游社（通常是残留的系统代理）
     const netHint = results.some((r) => r.result === 'error' && isTransientNetError(r.detail));
 
-    const title = '米游社签到 ' + okCount + '/' + results.length + ' 成功' + (netDown ? '（网络不通，已中止）' : '');
+    const title = '米游社签到 ' + okCount + '/' + results.length + ' 成功' +
+        (autoRefreshed ? '（已自动续期）' : '') + (netDown ? '（网络不通，已中止）' : '');
     let body = lines.join('\n');
+    if (autoRefreshed) {
+        body += '\n\n🔄 已用 stoken 自动续期账号：' + refreshedAccounts.join('、') +
+            '（cookie_token_v2 约 48 小时有效，续期后无需重新扫码；下一次凭据到期会自动再续）';
+    }
     if (needRelogin) body += '\n\n⚠️ 有账号凭据已失效，请双击脚本目录里的「账号管理.bat」重新添加该账号。';
     if (permHint) {
         body +=

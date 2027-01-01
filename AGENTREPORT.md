@@ -3,8 +3,7 @@
 在 BGI 调度器里运行的米游社游戏签到脚本，支持原神 / 星穹铁道 / 绝区零，多账号。
 
 - **首次使用**：双击脚本目录里的 `账号管理.bat`，浏览器会打开账号管理页面，用米游社扫码或用 Cookie 添加账号，凭据存到本地
-- **日常使用**：调度器里加载本脚本即可，脚本会自己用 `genshin.uid()` 读出当前游戏 UID，反查对应账号完成签到
-- **没匹配到账号时**：脚本不会自动弹二维码，而是提示去双击 `账号管理.bat` 添加账号
+- **日常使用**：调度器里加载本脚本即可。脚本会把 `local/accounts.json` 里的**全部已存账号**逐个签到（`genshin.uid()` 只用来打日志对照，不再限定只签一个号）
 - **不需要**填 Cookie，也**不需要**担心多账号串号
 - **不依赖 BetterGI 本体任何更新**：`账号管理.bat` 只是启动一个只监听本机 `127.0.0.1` 的 PowerShell 小服务（`tools/accounts_server.ps1`），页面和账号库都在脚本目录里
 
@@ -32,6 +31,12 @@ BGI 能正常读到 —— 完全绕开了 `Set-Cookie` 的问题。
 ### 3. 入库前强制校验
 
 `inspectCookie()` 检查 Cookie 里有没有 `cookie_token` / `ltoken`。**没有就拒绝入库**——这是 v1.0.0 最大的坑：当时换票失败仍存下「只含 stoken」的假 Cookie，下次运行才报 `-100`，极难排查。
+
+### 4. 签到范围固定为「账号库里全部账号」
+
+原本是「读当前游戏 UID → 反查账号 → 只签这一个号」。实际多账号用户要的是**跑一次把每个号都签了**，
+而按 UID 反查会在多种情况下悄悄漏签（游戏没开 / 读到的 UID 未关联 / 该 UID 只对应一个账号）。
+现在固定为遍历 `local/accounts.json` 的全部账号，`gameUids` 索引与 `genshin.uid()` 降级为日志对照用途。
 
 ---
 
@@ -78,13 +83,14 @@ login ticket 是一次性的，确认即消费，根本没有「第二轮」可�
       "gameUids": ["800000001", "810000002"],
       "createdAt": 1700000000000,
       "lastLoginAt": 0,
-      "lastSignAt": 0
+      "lastSignAt": 0,
+      "lastRefreshAt": 0
     }
   }
 }
 ```
 
-**主键是米游社账号 uid（`ltuid`），不是游戏 UID。** 一个米游社账号下可以有多個区服、多个游戏角色，`gameUids` 就是「游戏 UID → 账号」的反查索引。
+**主键是米游社账号 uid（`ltuid`），不是游戏 UID。** 一个米游社账号下可以有多個区服、多个游戏角色，`gameUids` 记录该账号下已见的游戏 UID（历史上用于 `genshin.uid()` 反查；自 v1.6.0 起签到范围固定为全部账号，`gameUids` 仅作日志对照/诊断用）。
 
 主文件损坏时会自动回退读 `.bak`；写出后会回读一次确认能解析。
 
@@ -132,12 +138,13 @@ login ticket 是一次性的，确认即消费，根本没有「第二轮」可�
 
 | 模式 | 行为 |
 |---|---|
-| **自动**（默认） | 读当前 UID → 反查账号 → 签到。**查不到账号不再自动弹二维码**，只提示去双击 `账号管理.bat` 添加 |
+| **自动**（默认） | **给账号库里的全部账号签到**（不按当前 UID 过滤）；`genshin.uid()` 只用于日志对照 |
 | **仅扫码登录新账号** | 只弹二维码登录，不做签到。日常添加账号请优先用 `账号管理.bat` 打开的页面 |
-| **仅签到** | 读当前 UID 反查；**读不到 UID（游戏没开）就给账号库里所有账号签到** |
+| **仅签到** | **同样给账号库里的全部账号签到**（可离线，不开游戏也能跑） |
 | **查看账号列表** | 打印已存账号和它们关联的游戏 UID，不发任何签到请求 |
 
-> 「仅签到」支持离线批量签到，所以可以拿来做纯定时的每日签到，不需要开游戏。
+> 「自动」与「仅签到」签到范围一致（全部已存账号）；「仅签到」适合做纯定时的每日批量签到，
+> 不需要开游戏。「自动」会额外读一次 `genshin.uid()` 并在日志里打印对照结果。
 
 ---
 
@@ -332,7 +339,7 @@ Web 通道行不通，原因见 9.4。
 MysCheckIn/
 ├── manifest.json      调度器识别入口，含 http_allowed_urls 白名单
 ├── settings.json      设置界面定义
-├── main.js            主流程：UID 反查、签到、汇总
+├── main.js            主流程：遍历全部账号签到、汇总
 ├── accounts.html      账号管理页面（由 账号管理.bat 打开）
 ├── 账号管理.bat        双击启动本机服务并打开账号管理页面
 ├── qr.html            扫码窗口（深色主题，内嵌 SVG 二维码）
@@ -341,13 +348,68 @@ MysCheckIn/
 ├── lib/
 │   ├── md5.js         纯 JS MD5（BGI 引擎无 crypto）
 │   ├── mys.js         米游社协议层：DS 签名、HTTP、凭据派生、签到
-│   ├── store.js       账号持久化：读写、备份、UID 反查
+│   ├── store.js       账号持久化：读写、备份、游戏 UID 索引（诊断用）
 │   └── qrcode.js      二维码生成（qrcode-generator 1.4.4）
 └── local/             运行时生成
     ├── accounts.json
     ├── accounts.bak.json
     └── last_run.txt
 ```
+
+---
+
+## 九·补、凭据自动续期（v1.5.0，解决「两天就失效」）
+
+### 为什么两天就失效
+
+| 凭据 | 有效期 | 说明 |
+|---|---|---|
+| `cookie_token_v2` | **约 48 小时** | 签到接口认它，所以每 2 天就 `-100` |
+| `ltoken_v2` | 约 1 年 | — |
+| `stoken` | 约 30 天 | 账号库里一直存着，但旧版没拿它续期 |
+
+→ 结论：不是扫码出问题，是**派生 cookie 到期**；用 `stoken` 重换一套 `cookie_token_v2` 即可。
+
+### 实现
+
+- `lib/mys.js`：
+  - `call()` 返回值补 `statusCode` 与 `aigis`（响应头带 `x-rpc-aigis` 即判风控）
+  - `findHeader()`：大小写不敏感取响应头（BGI 返回的是 `Dictionary`，键大小写不定）
+  - `exchangeTokenStrict(deviceId, stoken, mid, aid, dstType, label)`：严格换票，规则照搬
+    FufuLauncher `PassportTokenExchange`（HTTP 2xx / aigis / retcode / token_type / v2_ 前缀 / user_info 串号，五项校验）
+  - `refreshCookie(deviceId, stoken, mid, uid)`：**两票都拿到**才返回成功并拼装 cookie；只拿到一张返回 `{ok:false}`，不会覆盖原 cookie
+  - `createClient()` 已导出 `refreshCookie`
+- `main.js` `signGame(..., session)`：
+  - `renewIfPossible()`：每账号每轮最多续期一次（`session.refreshed`）；成功后写 `account.cookie` + `account.lastRefreshAt`
+  - 三处 `-100`（`getRoles` / `getSignInfo` / `doSign`）均先续期再重试一次
+  - 续期失败**不重试**，`invalidDetail()` 把原因拼进 detail：区分「已续期仍被拒（stoken 过期）」与「续期失败：<原因>」
+  - 续期成功立即 `saveStore` 落盘（避免后续网络中断丢凭据）
+  - 汇总通知标题加「（已自动续期）」，并在正文列出已续期账号
+- `lib/store.js`：`normalize()` 补 `lastRefreshAt = 0`
+- `tools/accounts_server.ps1`：`Normalize-Store` 数值字段补 `lastRefreshAt`
+- `accounts.html`：账号卡片新增「凭据续期」时间（`fmtTime(a.lastRefreshAt)`）
+
+### 测试
+
+两套 Node mock（不联网，直接 import 真实 `lib/mys.js` / `main.js`）：
+
+```
+node tests/test_refresh.mjs   # refreshCookie 严格校验：两票齐全 / 单票失败 / aigis / 串号 / 非2xx / token_type / v2前缀 / 缺字段
+node tests/test_main.mjs      # 集成：-100 → 续期 → 重试一次 → 落盘 → 汇总通知（含两游戏共用一次续期）
+```
+
+> `test_main.mjs` 会在 `tests/` 下生成 `_main_probe.mjs`（已 gitignore），并把 `main.js` 的相对 import
+> 改写成 `file:///` 绝对 URL 后用 `import()` 加载；BGI 全局（`settings`/`file`/`http`/`log`/`sleep`/
+> `notification`/`genshin`/`htmlMask`）在 import 前挂到 `globalThis`。
+
+### 关键约束（改代码时别破）
+
+- **`manifest.json` 不要改 `http_allowed_urls`**：`https://passport-api.mihoyo.com/*` 已包含换票域名，
+  改动白名单会让 BGI 的「JS HTTP 权限」授权自动失效，需用户重新启用。
+- `exchangeToken`（旧的不严格版本）仍保留，供 `deriveCookie`（扫码/手动导入链路）使用；
+  `refreshCookie` 只走 `exchangeTokenStrict`。
+- `refreshCookie` 拼装的 cookie 字段与 `deriveCookie` 保持一致（6 个 `_v2` 字段 + 4 个旧字段兼容），
+  不要只写 `_v2` 字段，否则部分接口读不到。
 
 ---
 

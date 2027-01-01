@@ -24,3 +24,6 @@ desktop.ini
 *.tmp
 _tmp/
 node_modules/
+
+# 测试临时产物（tests/test_main.mjs 会生成）
+tests/_main_probe.mjs
